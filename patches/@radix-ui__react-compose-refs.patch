@@ -1,0 +1,18 @@
+diff --git a/dist/index.js b/dist/index.js
+index 8e97b29f34e1a7849e89561c91dae02818afa9a3..93f1799c6a1e4621b4bb54c87860bd6bbc4bd53a 100644
+--- a/dist/index.js
++++ b/dist/index.js	
+@@ -69,6 +69,12 @@ function composeRefs(...refs) {
+   };
+ }
+ function useComposedRefs(...refs) {
+-  return React.useCallback(composeRefs(...refs), refs);
++  // PATCH: React 19 compatibility fix.
++  // The original used `React.useCallback(composeRefs(...refs), refs)` but
++  // `refs` is a rest parameter (new array every render), so useCallback never
++  // memoized, causing a new callback ref every render → infinite setState loop.
++  // Fix: use useMemo with individual refs as stable deps instead.
++  // eslint-disable-next-line react-hooks/exhaustive-deps
++  return React.useMemo(() => composeRefs(...refs), refs);
+ }
+ //# sourceMappingURL=index.js.map

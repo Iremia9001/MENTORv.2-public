@@ -1,0 +1,306 @@
+Rule: Always update this documentation when quiz page is changed.
+
+## Quiz Structure (Notes ↔ Quizzes)
+
+This document explains how **Notes** and **Quizzes** currently interact in MENTORv.2, based on the implemented Next.js pages and API routes.
+
+Primary quiz UI: `app/(app)/quizzes/page.tsx`  
+Notes state (client): `contexts/notes-context.tsx`  
+Notes API (server): `app/api/notes/*`  
+Quiz APIs (server): `app/api/ai/quizzes/*`, `app/api/ai/quiz-results`, `app/api/ai/quiz-*`
+
+---
+
+## High-level model (what connects to what)
+
+- **A Note** has a numeric `id` stored inside Firestore note documents.
+- **An AI-generated Quiz** is stored in Firestore `quizzes` and references the Note via `quizzes.noteId` (number).
+- **A Quiz Result (attempt)** is stored in Firestore `quizResults` and references:
+  - `quizResults.quizId` (string; Firestore doc id of the quiz in `quizzes`)
+  - `quizResults.noteId` (number; the note the quiz is based on)
+
+- **A “Custom Quiz” (user-created questions)** is stored under the user’s Firestore document:
+  - `users/{userEmail}/customQuizzes/*`
+  - It can be linked to a note using `customQuizzes.noteId` stored as a **string** (e.g. `"1708..."`).
+
+**Important behavior:** AI quiz generation can **mix in** ~30% of user-created questions if there are any custom quizzes linked to the same note.
+
+---
+
+## Data storage (Firestore collections)
+
+### `notes` (collection)
+Created/loaded via:
+- `GET /api/notes` → reads all note docs for `userId`
+- `POST /api/notes` → creates note doc
+
+Key fields used by quiz system:
+- `userId: string` (from `session.user.id`)
+- `id: number` (generated via `Date.now()` at creation time; this is the “noteId” used elsewhere)
+- `title: string`
+- `content: string`
+- `category: string`
+- `categories: string[]`
+- `deleted: boolean` (soft delete flag)
+- `createdAt: timestamp`, `updatedAt: timestamp`
+
+### `quizzes` (collection) — AI-generated quizzes
+Created by:
+- `POST /api/ai/quizzes` (only if request includes `noteId`)
+
+Key fields:
+- `userId: string`
+- `noteId: number`
+- `quizType: "multiple-choice" | "true-false" | "identification" | "mixed"`
+- `quizTypes: string[]` (if mixed, includes multiple types)
+- `quizTypesKey: string` (sorted join of quizTypes; used for caching)
+- `difficulty: "easy" | "medium" | "hard"`
+- `numQuestions: number`
+- `questions: array` (AI output after normalization/mixing)
+- `hasUserQuestions: boolean`
+- `createdAt: timestamp`
+
+### `quizResults` (collection) — quiz attempts
+Created by:
+- `POST /api/ai/quiz-results`
+
+Key fields:
+- `userId: string`
+- `quizId: string` (doc id of `quizzes`)
+- `noteId: number`
+- `score: number` (percentage 0–100)
+- `correctAnswers`, `incorrectAnswers`, `totalQuestions`
+- `difficulty`
+- `quizTypes: string[]`
+- `userAnswers: Record<number, number | string>`
+- `questions: array` (serialized questions stored for later review)
+- `completionTimeSeconds?: number`
+- `createdAt: timestamp`
+
+### `users/{userEmail}/customQuizzes` (subcollection) — “Created” tab quizzes + mixing pool
+Created by:
+- `POST /api/ai/quizzes/save`
+
+Key fields:
+- `title: string`
+- `subject: string` (UI uses note title as subject)
+- `noteId: string` (string form of noteId)
+- `difficulty: "easy" | "medium" | "hard"`
+- `questions: { type, question, options, correctOptionIndex }[]`
+- `createdAt`, `updatedAt`
+
+Used by AI quiz generation mixing:
+- `POST /api/ai/quizzes` calls `fetchUserCreatedQuestions(...)`
+- It selects docs where `noteId == String(noteId)` and converts questions into AI-like format.
+
+### `user_created_quizzes` (collection) — alternate/experimental user quiz system
+Created by:
+- `POST /api/ai/user-quizzes`
+Used by UI component:
+- `components/quiz/create-user-quiz-modal.tsx`
+
+Note: This is separate from `users/{email}/customQuizzes` and does not currently appear to be used by the main quiz page.
+
+---
+
+## End-to-end flows
+
+### 1) Notes → quiz generation (AI)
+
+**UI:** `app/(app)/quizzes/page.tsx`
+- User selects a note (from `NotesContext`, filtered to non-folders and typically non-deleted in UI).
+- UI reads the note’s content from `notes` state and blocks generation if:
+  - no note selected
+  - no quiz types selected
+  - no difficulty selected
+  - note content is empty
+  - note has too few words for requested question count:
+    - `minWordsRequired = numQuestions * 20`
+
+**Request:** `POST /api/ai/quizzes`
+Payload (important fields):
+- `noteId: number`
+- `noteTitle: string`
+- `noteContent: string`
+- `quizType` + `quizTypes`
+- `difficulty`
+- `numQuestions`
+
+**Server behavior:** `app/api/ai/quizzes/route.ts`
+- Auth required (`session.user.id`)
+- Rate limit: **5/min per user** (`ai-quiz`)
+- Daily quota: `checkAndIncrementDailyLimitAtomic(..., "quiz", verified?)`
+- Generates via Groq model; requires `GROQ_API_KEY`.
+- **Caching:** if `noteId` provided, server checks `quizzes` for latest quiz with matching:
+  - `userId`, `noteId`, `quizType`, `quizTypesKey`, `difficulty`, `numQuestions`
+  - If found and has questions, returns cached quiz immediately.
+
+**Mixing user-created questions (key Notes ↔ Quizzes interaction):**
+- If `noteId` is present and `session.user.email` exists:
+  - Fetches `users/{email}/customQuizzes` where `noteId == String(noteId)`
+  - Converts them to question objects with `source: "user-created"`
+  - Mixes them into the final quiz:
+    - roughly **30%** user questions (capped by available questions)
+    - the rest AI questions
+  - Returns `hasUserQuestions: true` so UI can toast “Mixed Quiz Generated”.
+
+**Response:**
+- `{ questions, quizId, cached, hasUserQuestions }`
+- If `noteId` provided and quiz is newly generated, server also saves quiz doc to `quizzes` and returns its `quizId`.
+
+---
+
+### 2) Taking a quiz → saving an attempt (quizResults)
+
+**UI:** `app/(app)/quizzes/page.tsx`
+- After generation, user starts quiz, answers questions, then submits.
+
+On submit:
+- Score computed client-side.
+- Client serializes questions into a stable JSON shape (so review works even if question objects change later).
+- Client posts result.
+
+**Request:** `POST /api/ai/quiz-results`
+Payload includes:
+- `quizId: string` (from generate response)
+- `noteId: number` (selected note numeric id)
+- score and counts
+- `difficulty`, `quizTypes`
+- `userAnswers`
+- `questions` (serialized)
+- `completionTimeSeconds`
+
+**Server:** `app/api/ai/quiz-results/route.ts`
+- Writes a new doc to `quizResults`.
+
+**Immediate UI refresh:**
+- UI waits ~500ms then refetches:
+  - `GET /api/ai/quizzes/history`
+  - `GET /api/ai/quizzes/recent`
+
+---
+
+### 3) Recent quizzes + history (and how Notes affect visibility)
+
+#### Recent: `GET /api/ai/quizzes/recent`
+Server logic:
+- Loads *all* note docs for the user and builds `existingNoteIds = Set(note.data().id)`
+- Loads all quiz docs in `quizzes` for user
+- Loads all quizResults docs for user and keeps **most recent result per quizId**
+- Builds quiz summaries and then:
+
+**Critical interaction rule:**
+- Filters to only quizzes whose `quiz.noteId` exists in `existingNoteIds`.
+
+Implications:
+- If a note is **permanently deleted** (note doc removed), quizzes linked to it disappear from Recent/History responses.
+- If a note is **soft-deleted** (still exists in `notes` with `deleted: true`), it still counts as “existing”, so quizzes may still show up.
+
+#### History: `GET /api/ai/quizzes/history`
+Same existence filter as above, but returns:
+- latest result summary, plus
+- an `attempts[]` list (all results for that quizId, sorted desc)
+
+---
+
+### 4) Canceling a quiz (cleanup behavior)
+
+**UI:** `handleCancelQuiz` in `app/(app)/quizzes/page.tsx`
+- If quiz is not cached and not submitted, UI calls:
+  - `DELETE /api/ai/quizzes/{quizId}`
+
+**Server:** `app/api/ai/quizzes/[id]/route.ts`
+- Verifies quiz belongs to current user.
+- Deletes all `quizResults` for that quizId+userId.
+- Deletes the quiz doc itself.
+
+---
+
+### 5) “Created” quizzes (custom quizzes) and note linking
+
+**UI:** `app/(app)/quizzes/page.tsx` “Created” tab
+- Saves via `POST /api/ai/quizzes/save` with:
+  - `noteId` stored as string (selected note id)
+  - `subject` typically = note title
+- Loads list via `GET /api/ai/quizzes/created`
+- Edits via `PATCH /api/ai/quizzes/created/{id}`
+- Deletes via `DELETE /api/ai/quizzes/created/{id}`
+
+**Key interaction:**
+- These created quizzes are used as the **question pool** for mixing into AI quizzes for the same note.
+
+---
+
+### 6) Performance/Insights: notes influence labeling and aggregation
+
+**UI:** `app/(app)/performance/page.tsx`
+- Fetches quiz results list: `GET /api/ai/quiz-results`
+- Fetches recent quizzes: `GET /api/ai/quizzes/recent`
+- Uses NotesContext to map:
+  - noteId → note title/category
+- Builds “Learning Trends” by day:
+  - quiz activity = count of quizResults per day
+  - note activity = count of notes with updatedAt/createdAt per day
+  - total activity = quizCount + noteActivity
+
+**Server aggregations:**
+- `GET /api/ai/quiz-stats`:
+  - aggregates quizResults by note.category (resolved from `notes` by `noteId`)
+- `GET /api/ai/quiz-insights`:
+  - similar aggregation, then asks Groq to write short “strengths/focus areas”
+
+---
+
+## Known quirks / design mismatches (important for “decide”)
+
+- **User doc ID inconsistency**:
+  - custom quizzes are stored under `users/{userEmail}/customQuizzes`
+  - some other endpoints (e.g. rankings) read `users/{userId}`
+  - this can break cross-feature assumptions about where user profile fields live.
+
+- **Note existence filtering ignores `deleted` flag**:
+  - Recent/History only check whether the note doc exists, not whether it’s in trash.
+
+- **Two “user-created quiz” systems exist**:
+  - `users/{email}/customQuizzes` (used by main quiz page + AI mixing)
+  - `user_created_quizzes` (used by `CreateUserQuizModal`, appears separate/unused in main flow)
+
+- **`noteId` type differs across features**:
+  - notes/quizzes/quizResults store numeric noteId
+  - custom quizzes store noteId as string (must match `String(noteId)`)
+
+---
+
+## Quick reference: endpoints that connect Notes ↔ Quizzes
+
+- Notes CRUD:
+  - `GET /api/notes`
+  - `POST /api/notes`
+  - `PATCH /api/notes/:id`
+  - `DELETE /api/notes/:id`
+
+- AI quiz generation + storage:
+  - `POST /api/ai/quizzes` → reads note content from request, may read customQuizzes by noteId, writes to `quizzes`
+  - `GET /api/ai/quizzes/recent` → reads notes to filter quiz visibility
+  - `GET /api/ai/quizzes/history` → reads notes to filter quiz visibility
+  - `DELETE /api/ai/quizzes/:id` → deletes quiz and its results
+
+- Results:
+  - `POST /api/ai/quiz-results` → writes attempt + stores `noteId`
+  - `GET /api/ai/quiz-results` → used for insights/trends
+
+- Custom quizzes (question pool for mixing):
+  - `POST /api/ai/quizzes/save`
+  - `GET /api/ai/quizzes/created`
+  - `PATCH/DELETE /api/ai/quizzes/created/:id`
+
+---
+
+## When you change `app/(app)/quizzes/page.tsx`, update this doc
+
+Update at least:
+- generation constraints (word count, question count bounds)
+- request/response shapes to `/api/ai/quizzes` and `/api/ai/quiz-results`
+- how note selection is resolved and type conversions (`string` vs `number`)
+- the “note existence filter” behavior if changed server-side
+- whether custom quizzes are still mixed (percentage, selection rule)

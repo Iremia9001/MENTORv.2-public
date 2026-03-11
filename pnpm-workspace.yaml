@@ -1,0 +1,2 @@
+patchedDependencies:
+  '@radix-ui/react-compose-refs': patches/@radix-ui__react-compose-refs.patch

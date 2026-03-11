@@ -1,0 +1,19 @@
+- [x] Fix Admin TOS login issue
+  - [x] Investigate where TOS is accepted and how the user session is updated
+  - [x] Adjust session update to retain admin status
+- [x] Restore Custom Quiz Question Type
+  - [x] Investigate `components/quiz/create-user-quiz-modal.tsx` and `app/(app)/quizzes/page.tsx`
+  - [x] Restore the missing "Question Type" selection
+- [x] Define logic for nested Favorites and Archive states
+  - [x] Map out rules for virtual views versus physical hierarchy
+  - [x] Send proposal to user for approval
+- [x] Implement Nested Favorites Logic
+  - [x] Adjust queries in `app/(app)/favorites/page.tsx`
+  - [x] Ensure nested items with `starred === true` appear in root
+  - [x] Ensure clicking a starred folder shows its normal contents
+- [x] Define logic for Favorites/Archive nested UI Dividers
+  - [x] Propose dashboard-style grouping (Starred vs Unstarred)
+  - [x] Await user approval
+- [ ] Implement Nested Folder Dividers
+  - [ ] Update `app/(app)/favorites/page.tsx` sorting/grouping arrays
+  - [ ] Update `app/(app)/archived/page.tsx` sorting/grouping arrays
