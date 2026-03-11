@@ -1,32 +1,48 @@
-#MENTORv.2
+# MENTOR v.2
 
-1. Install Dependencies
+Welcome to the MENTOR v.2 repository. This project is built using Next.js.
+
+## 1. Install Dependencies
 
 Open a terminal inside your project folder:
 
-`cd MENTORv.2`
-`npm install`
+```bash
+npm install
+```
 
-If an error appeared, use
+> **Note:** If you encounter dependency conflict errors, use:
+> ```bash
+> npm install --legacy-peer-deps
+> ```
 
-`npm install --legacy-peer-deps`
+## 2. Configure Environment Variables
 
-2. Configure Environment Variables
-Edit the .env file if there is one. (If none contact the developers)
+The project requires environment variables to connect to Firebase, the database, and other services.
 
-Edit the .env
+1. Copy the example environment file:
+   ```bash
+   cp .env.example .env
+   ```
+2. Edit the `.env` file and fill in the required credentials. *(If you do not have the credentials, contact the developers or project administrators).*
 
-3. Run the Project
-Both the frontend and backend will run (said by anon)
+## 3. Run the Project
 
-`cd MENTORv.2`
-`npm run dev`
+This will start both the frontend and frontend-integrated backend API routes.
 
-App should run
+```bash
+npm run dev
+```
 
-***FOR USER WHO WANTS TO COMMIT DON'T COMMIT IN MAIN INSTEAD CREATE ANOTHER BRANCH AND EDIT THE CODE THERE*** 
-**IF YOU INSTALLED SOMETHING AND THE GITHUB DESKTOP DIDN'T GET IT CONTACT THE CREATOR OF THE REPOSITORY**
-**NOTE: CHANGES WILL BE DISPLAYED AUTOMATICALLY WHEN YOU ARE CHANGING THE CODES IN GITHUB DESKTOP**
+The app should now be running locally at **http://localhost:3000**.
 
+---
 
-HAPPY CODING AND HAVE FUN..
+## Contributing Guidelines
+
+***🚨 FOR USERS WHO WANT TO COMMIT: DO NOT COMMIT DIRECTLY TO `main`! INSTEAD, CREATE ANOTHER BRANCH AND EDIT THE CODE THERE.***
+
+**⚠️ IF YOU INSTALLED A NEW PACKAGE AND GITHUB DESKTOP DIDN'T PICK IT UP, CONTACT THE CREATOR OF THE REPOSITORY.**
+
+**📝 NOTE: CHANGES WILL BE DISPLAYED AUTOMATICALLY WHEN YOU ARE EDITING CODE WHILE GITHUB DESKTOP IS OPEN.**
+
+### Happy Coding and Have Fun!
